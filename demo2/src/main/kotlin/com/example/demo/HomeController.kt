@@ -7,5 +7,5 @@ import org.springframework.web.bind.annotation.RestController
 class HomeController {
 
     @GetMapping("/")
-    fun home(): String = "Hello"
+    fun home(): String = "HI!!"
 }
