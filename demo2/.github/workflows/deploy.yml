@@ -1,0 +1,91 @@
+name: Build and Deploy
+
+on:
+  push:
+    branches:
+      - main
+
+  # GitHub Actions 화면에서 수동 실행도 가능하게 함
+  workflow_dispatch:
+
+# 반드시 모두 소문자로 작성
+env:
+  IMAGE_NAME: ghcr.io/hj-66/aws-test
+
+jobs:
+  # 1. GitHub 서버에서 Docker 이미지를 빌드하고 GHCR에 push
+  build-and-push:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v6
+
+      - name: Login to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          tags: |
+            ${{ env.IMAGE_NAME }}:latest
+            ${{ env.IMAGE_NAME }}:${{ github.sha }}
+
+  # 2. EC2의 Self-hosted Runner에서 새 이미지로 컨테이너 교체
+  deploy:
+    needs: build-and-push
+
+    runs-on:
+      - self-hosted
+      - linux
+
+    steps:
+      - name: Pull and restart application
+        shell: bash
+        run: |
+          set -e
+
+          echo "새 Docker 이미지 다운로드"
+          docker pull "${IMAGE_NAME}:latest"
+
+          echo "기존 컨테이너 제거"
+          docker rm -f kopring-app 2>/dev/null || true
+
+          echo "새 컨테이너 실행"
+          docker run \
+            -d \
+            --name kopring-app \
+            --restart unless-stopped \
+            -p 8080:8080 \
+            "${IMAGE_NAME}:latest"
+
+          echo "애플리케이션 시작 확인"
+
+          for i in {1..30}; do
+            if curl -fsS http://localhost:8080/; then
+              echo
+              echo "배포 성공"
+              docker image prune -f
+              exit 0
+            fi
+
+            echo "애플리케이션 시작 대기 중... ${i}/30"
+            sleep 2
+          done
+
+          echo "애플리케이션 시작 실패"
+          docker logs --tail 100 kopring-app
+          exit 1
